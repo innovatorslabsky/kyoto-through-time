@@ -1,0 +1,6 @@
+{
+  "name": "Kyoto Isometric Town Builder",
+  "description": "Procedural 2:1 dimetric isometric Kyoto tile-painter studio with 280 pixel-art tiles (256 original tiles + 24 era tiles), search, eraser, and smooth mobile touch controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
