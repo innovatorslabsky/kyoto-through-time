@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { TownState, getSeasonInfo } from '../game/simulationEngine';
 import { getTownRank, getTileConfig } from '../game/tileConfig';
 import { ERAS, EraType, checkEraAdvancement } from '../game/eraSystem';
 import { HelpModal } from './HelpModal';
+
+// Persistent scroll position across re-renders and remounts
+let persistentActionsScrollLeft = 0;
 
 interface SimulationHUDProps {
   state: TownState;
@@ -51,6 +54,115 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
   onTogglePedestrians,
 }) => {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const actionsRowRef = useRef<HTMLDivElement | null>(null);
+  const isInteractingRef = useRef(false);
+  const lastInteractionTimeRef = useRef(0);
+
+  // Restore toolbar scroll position across every HUD re-render before paint
+  useLayoutEffect(() => {
+    // Keep sim-hud-strip and status rows anchored at 0,0 (never horizontally or vertically scrolled)
+    const strip = document.getElementById('sim-hud-strip');
+    if (strip) {
+      if (strip.scrollLeft !== 0) strip.scrollLeft = 0;
+      if (strip.scrollTop !== 0) strip.scrollTop = 0;
+    }
+    const statusRow = document.getElementById('hud-row-status');
+    if (statusRow && statusRow.scrollLeft !== 0) statusRow.scrollLeft = 0;
+    const secRow = document.getElementById('hud-row-secondary');
+    if (secRow && secRow.scrollLeft !== 0) secRow.scrollLeft = 0;
+
+    const el = actionsRowRef.current;
+    if (!el) return;
+
+    if (persistentActionsScrollLeft > 0 && Math.abs(el.scrollLeft - persistentActionsScrollLeft) > 1) {
+      el.scrollLeft = persistentActionsScrollLeft;
+    }
+
+    const rafId = requestAnimationFrame(() => {
+      if (actionsRowRef.current && persistentActionsScrollLeft > 0) {
+        if (Math.abs(actionsRowRef.current.scrollLeft - persistentActionsScrollLeft) > 1) {
+          actionsRowRef.current.scrollLeft = persistentActionsScrollLeft;
+        }
+      }
+    });
+
+    return () => cancelAnimationFrame(rafId);
+  });
+
+  // Native interaction and passive scroll listener to capture user scroll position
+  // while ignoring synthetic/layout-reflow resets to 0
+  useEffect(() => {
+    const el = actionsRowRef.current;
+    if (!el) return;
+
+    const onTouchStart = () => {
+      isInteractingRef.current = true;
+      lastInteractionTimeRef.current = Date.now();
+    };
+
+    const onTouchMove = () => {
+      isInteractingRef.current = true;
+      lastInteractionTimeRef.current = Date.now();
+    };
+
+    const onTouchEnd = () => {
+      isInteractingRef.current = false;
+      lastInteractionTimeRef.current = Date.now();
+    };
+
+    const onWheel = () => {
+      isInteractingRef.current = true;
+      lastInteractionTimeRef.current = Date.now();
+      window.clearTimeout((onWheel as any)._wheelTimer);
+      (onWheel as any)._wheelTimer = window.setTimeout(() => {
+        isInteractingRef.current = false;
+      }, 350);
+    };
+
+    const onScroll = () => {
+      const currentScroll = el.scrollLeft;
+      const isUserAction =
+        isInteractingRef.current || Date.now() - lastInteractionTimeRef.current < 1200;
+
+      if (currentScroll > 0) {
+        persistentActionsScrollLeft = currentScroll;
+      } else if (currentScroll === 0) {
+        if (isUserAction) {
+          // User intentionally swiped/scrolled back to the start
+          persistentActionsScrollLeft = 0;
+        } else if (persistentActionsScrollLeft > 0) {
+          // Browser layout reflow reset: restore immediately!
+          el.scrollLeft = persistentActionsScrollLeft;
+        }
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('pointerdown', onTouchStart, { passive: true });
+    el.addEventListener('pointerup', onTouchEnd, { passive: true });
+    el.addEventListener('pointercancel', onTouchEnd, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('scroll', onScroll, { passive: true });
+
+    if (persistentActionsScrollLeft > 0) {
+      el.scrollLeft = persistentActionsScrollLeft;
+    }
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('pointerdown', onTouchStart);
+      el.removeEventListener('pointerup', onTouchEnd);
+      el.removeEventListener('pointercancel', onTouchEnd);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('scroll', onScroll);
+    };
+  }, []);
 
   const season = getSeasonInfo(state.day);
   const rank = getTownRank(state.population);
@@ -66,7 +178,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
 
   const getDemandColor = (val: number, baseHue: number) => {
     if (val > 20) return `hsl(${baseHue}, 75%, 45%)`;
-    if (val < -20) return `hsl(0, 65%, 50%)`;
+    if (val < -20) return 'hsl(0, 65%, 50%)';
     return `hsl(${baseHue}, 50%, 55%)`;
   };
 
@@ -98,7 +210,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
       {/* Main Simulation HUD Bar */}
       <div className="sim-hud-strip" id="sim-hud-strip">
         {/* Row 1 (Status): Town, Era, Treasury, Population */}
-        <div className="hud-row hud-row-status">
+        <div id="hud-row-status" className="hud-row hud-row-status">
           {/* Town Name & Rank */}
           <div
             className="sim-hud-group town-rank-box"
@@ -117,9 +229,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
               </div>
             </div>
           </div>
-
           <div className="sim-hud-divider" />
-
           {/* Era Progression Indicator */}
           <div
             className="sim-hud-group era-hud-box"
@@ -145,9 +255,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
               </div>
             </div>
           </div>
-
           <div className="sim-hud-divider" />
-
           {/* Currency & Weekly Delta */}
           <div
             className="sim-hud-group hud-treasury-group"
@@ -161,12 +269,11 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
               </span>
             </div>
           </div>
-
           <div className="sim-hud-divider" />
-
           {/* Population / Capacity */}
           <div
             className="sim-hud-group hud-pop-group"
+            id="hud-population-meter"
             title={`Current population: ${state.population} / total capacity ${state.maxCapacity}`}
           >
             <span className="hud-metric-label">Population</span>
@@ -175,11 +282,9 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
             </div>
           </div>
         </div>
-
         <div className="sim-hud-divider hud-row-split-divider" />
-
         {/* Row 2 (Secondary Metrics): Happiness, Demand, Calendar, Tax */}
-        <div className="hud-row hud-row-secondary">
+        <div id="hud-row-secondary" className="hud-row hud-row-secondary">
           {/* Happiness */}
           <div
             className="sim-hud-group"
@@ -190,9 +295,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
               {state.happiness >= 75 ? '😊' : state.happiness >= 45 ? '🙂' : '😟'} {state.happiness}%
             </div>
           </div>
-
           <div className="sim-hud-divider" />
-
           {/* Demand Bars (R, C, I/Civic) */}
           <div
             className="sim-hud-group demand-group"
@@ -204,7 +307,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
                 className="demand-bar-wrap"
                 title={`Residential Demand (R): ${
                   state.demandResidential > 0 ? '+' : ''
-                }${state.demandResidential}`}
+                }${state.demandResidential}}`}
               >
                 <span className="demand-tag">R</span>
                 <div className="demand-track">
@@ -217,12 +320,11 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
                   />
                 </div>
               </div>
-
               <div
                 className="demand-bar-wrap"
                 title={`Commercial Demand (C): ${
                   state.demandCommercial > 0 ? '+' : ''
-                }${state.demandCommercial}`}
+                }${state.demandCommercial}}`}
               >
                 <span className="demand-tag">C</span>
                 <div className="demand-track">
@@ -235,12 +337,11 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
                   />
                 </div>
               </div>
-
               <div
                 className="demand-bar-wrap"
                 title={`Civic Demand (S): ${
                   state.demandCommunity > 0 ? '+' : ''
-                }${state.demandCommunity}`}
+                }${state.demandCommunity}}`}
               >
                 <span className="demand-tag">S</span>
                 <div className="demand-track">
@@ -255,9 +356,7 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
               </div>
             </div>
           </div>
-
           <div className="sim-hud-divider" />
-
           {/* Calendar & Season */}
           <div
             className="sim-hud-group date-group"
@@ -266,191 +365,253 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
             <span className="hud-metric-label">Calendar</span>
             <div className="hud-metric-value date-val">
               <span className="season-icon">{season.icon}</span>
-              <span>
+              <span className="desktop-season-text">
                 {season.name} (D. {season.dayInSeason}/30) • Y{state.year}
+              </span>
+              <span className="mobile-season-text">
+                D.{season.dayInSeason}/30 • Y{state.year}
               </span>
             </div>
           </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Taxes Dropdown */}
-          <div
-            className="sim-hud-group tax-group"
-            title="Tax rate 5% - 15%. Higher taxes yield more revenue but dampen demand and happiness"
-          >
-            <label htmlFor="sim-tax-select" className="hud-metric-label">
-              Tax
-            </label>
-            <select
-              id="sim-tax-select"
-              className="sim-select"
-              value={Math.round(state.taxRate * 100)}
-              onChange={(e) => onSetTaxRate(Number(e.target.value) / 100)}
-            >
-              {[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((pct) => (
-                <option key={pct} value={pct}>
-                  {pct}% {pct === 9 ? '(Standard)' : pct > 10 ? '(High)' : '(Low)'}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
-
-        <div className="sim-hud-divider hud-row-split-divider" />
-
-        {/* Row 3 (Action Controls): Speed, Tools, Quests, Help, Debug, Save, My Towns */}
-        <div className="hud-row hud-row-actions">
-          {/* Speed Controls */}
-          <div className="sim-hud-group speed-group">
-            <span className="hud-metric-label">Speed</span>
-            <div className="speed-btn-group">
-              <button
-                type="button"
-                className={`sim-speed-btn ${state.speed === 0 ? 'active' : ''}`}
-                onClick={() => onSetSpeed(0)}
-                title="Pause time"
-              >
-                ⏸
-              </button>
-              <button
-                type="button"
-                className={`sim-speed-btn ${state.speed === 1 ? 'active' : ''}`}
-                onClick={() => onSetSpeed(1)}
-                title="Normal speed 1x"
-              >
-                1x
-              </button>
-              <button
-                type="button"
-                className={`sim-speed-btn ${state.speed === 2 ? 'active' : ''}`}
-                onClick={() => onSetSpeed(2)}
-                title="Fast speed 2x"
-              >
-                2x
-              </button>
-            </div>
-          </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Tool Mode: Paint (V) vs Hand (H) */}
-          <div className="sim-hud-group tool-hud-group">
-            <span className="hud-metric-label">Tool</span>
-            <div className="hud-tool-toggle" role="group" aria-label="Tool mode">
-              <button
-                type="button"
-                className={`hud-tool-btn ${activeTool === 'brush' ? 'active' : ''}`}
-                onClick={() => onSetTool?.('brush')}
-                title="Paint / Build (Keys V or Esc)"
-              >
-                <span className="tool-hud-icon">🖌️</span>
-                <span className="tool-hud-text">Build (V)</span>
-              </button>
-              <button
-                type="button"
-                className={`hud-tool-btn ${activeTool === 'hand' ? 'active' : ''}`}
-                onClick={() => onSetTool?.('hand')}
-                title="Hand / Pan map (Key H)"
-              >
-                <span className="tool-hud-icon">✋</span>
-                <span className="tool-hud-text">Pan (H)</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Quest Panel Trigger Button */}
-          <div className="sim-hud-group">
-            <button
-              type="button"
-              className="hud-quest-btn"
-              id="hud-quest-trigger-btn"
-              onClick={onOpenQuests}
-              title="Open Quest Missions"
-            >
-              <span className="hud-quest-icon">📜</span>
-              <span className="hud-quest-text">Quests</span>
-              <span className="hud-quest-badge">{activeQuestCount}</span>
-            </button>
-          </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Pedestrians Visual Toggle Button */}
-          <div className="sim-hud-group">
-            <button
-              type="button"
-              className={`hud-pedestrians-btn ${showPedestrians ? 'active' : ''}`}
-              id="hud-pedestrians-toggle-btn"
-              onClick={onTogglePedestrians}
-              title={
-                showPedestrians
-                  ? 'Townspeople pedestrians: ON (Click to hide)'
-                  : 'Townspeople pedestrians: OFF (Click to show)'
-              }
-              aria-label="Toggle walking pedestrians"
-            >
-              <span className="hud-ped-icon">🚶</span>
-              <span className="hud-ped-text">Walkers: {showPedestrians ? 'ON' : 'OFF'}</span>
-            </button>
-          </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Help & How-To-Play Button */}
-          <div className="sim-hud-group">
-            <button
-              type="button"
-              className="hud-help-btn"
-              onClick={() => setIsHelpOpen(true)}
-              title="Help & How to Play"
-            >
-              ?
-            </button>
-          </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Debug Panel Trigger Button */}
-          <div className="sim-hud-group">
-            <button
-              type="button"
-              className="hud-debug-btn"
-              onClick={onOpenDebug}
-              title="Open Debug & Era Control Panel (Key ~)"
-            >
-              🛠️ Debug
-            </button>
-          </div>
-
-          <div className="sim-hud-divider" />
-
-          {/* Save Town & Gallery / My Towns Button */}
-          <div className="sim-hud-group" style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
-            {onSaveTown && (
-              <button
-                type="button"
-                className="my-towns-trigger-btn"
-                onClick={onSaveTown}
-                title="Save current town now"
-                style={{ background: '#22543d', borderColor: '#2f855a' }}
-              >
-                💾 Save
-              </button>
-            )}
-            <button
-              type="button"
-              className="my-towns-trigger-btn"
-              onClick={onOpenMyTowns}
-              title="Manage your saved towns"
-            >
-              My Towns →
-            </button>
-          </div>
+        <div className="sim-hud-divider" />
+        {/* Taxes Dropdown */}
+        <div
+          className="sim-hud-group tax-group"
+          title="Tax rate 5% - 15%. Higher taxes yield more revenue but dampen demand and happiness"
+        >
+          <label htmlFor="sim-tax-select" className="hud-metric-label">
+            Tax
+          </label>
+          <select
+            id="sim-tax-select"
+            className="sim-select"
+            value={Math.round(state.taxRate * 100)}
+            onChange={(e) => onSetTaxRate(Number(e.target.value) / 100)}
+          >
+            {[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((pct) => (
+              <option key={pct} value={pct}>
+                {pct}% {pct === 9 ? '(Standard)' : pct > 10 ? '(High)' : '(Low)'}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
+      {/* Mobile Next-Era Requirement Line */}
+      {nextEraInfo.nextEraConfig ? (
+        <div
+          className="hud-mobile-next-era"
+          onClick={onOpenDebug}
+          title="Next era requirements (tap to open Debug)"
+          role="button"
+          tabIndex={0}
+        >
+          <span className="mobile-next-era-badge">Next ({nextEraInfo.nextEraConfig.nameEn})</span>
+          <span className="mobile-next-era-stat">👥 {state.population}/{nextEraInfo.nextEraConfig.reqPop}</span>
+          <span className="mobile-next-era-stat">🪙 {state.coins.toLocaleString()}/{nextEraInfo.nextEraConfig.reqCoins.toLocaleString()}</span>
+          <span className="mobile-next-era-stat">📅 {totalDays}/{nextEraInfo.nextEraConfig.reqDays}d</span>
+        </div>
+      ) : (
+        <div
+          className="hud-mobile-next-era peak"
+          onClick={onOpenDebug}
+          title="Modern Era Peak Achieved"
+          role="button"
+          tabIndex={0}
+        >
+          <span className="mobile-next-era-badge">Modern Era</span>
+          <span className="mobile-next-era-stat">Peak Civilization Reached 👑</span>
+        </div>
+      )}
+
+
+      <div className="sim-hud-divider hud-row-split-divider" />
+      {/* Row 3 (Action Controls): Speed, Tools, Quests, Help, Debug, Save, My Towns */}
+      <div
+        ref={actionsRowRef}
+        id="hud-row-actions"
+        className="hud-row hud-row-actions"
+      >
+        {/* Speed Controls */}
+        <div className="sim-hud-group speed-group">
+          <span className="hud-metric-label">Speed</span>
+          <div className="speed-btn-group">
+            <button
+              type="button"
+              className={`sim-speed-btn ${state.speed === 0 ? 'active' : ''}`}
+              onClick={() => onSetSpeed(0)}
+              title="Pause time"
+            >
+              ⏸
+            </button>
+            <button
+              type="button"
+              className={`sim-speed-btn ${state.speed === 1 ? 'active' : ''}`}
+              onClick={() => onSetSpeed(1)}
+              title="Normal speed 1x"
+            >
+              1x
+            </button>
+            <button
+              type="button"
+              className={`sim-speed-btn ${state.speed === 2 ? 'active' : ''}`}
+              onClick={() => onSetSpeed(2)}
+              title="Fast speed 2x"
+            >
+              2x
+            </button>
+          </div>
+        </div>
+        <div className="sim-hud-divider" />
+        {/* Tool Mode: Paint (V) vs Hand (H) */}
+        <div className="sim-hud-group tool-hud-group">
+          <span className="hud-metric-label">Tool</span>
+          <div className="hud-tool-toggle" role="group" aria-label="Tool mode">
+            <button
+              type="button"
+              className={`hud-tool-btn ${activeTool === 'brush' ? 'active' : ''}`}
+              onClick={() => onSetTool?.('brush')}
+              title="Paint / Build (Keys V or Esc)"
+            >
+              <span className="tool-hud-icon">🖌️</span>
+              <span className="tool-hud-text">Build (V)</span>
+            </button>
+            <button
+              type="button"
+              className={`hud-tool-btn ${activeTool === 'hand' ? 'active' : ''}`}
+              onClick={() => onSetTool?.('hand')}
+              title="Hand / Pan map (Key H)"
+            >
+              <span className="tool-hud-icon">✋</span>
+              <span className="tool-hud-text">Pan (H)</span>
+            </button>
+          </div>
+        </div>
+        <div className="sim-hud-divider" />
+        {/* Quest Panel Trigger Button */}
+        <div className="sim-hud-group">
+          <button
+            type="button"
+            className="hud-quest-btn"
+            id="hud-quest-trigger-btn"
+            onClick={onOpenQuests}
+            title="Open Quest Missions"
+          >
+            <span className="hud-quest-icon">📜</span>
+            <span className="hud-quest-text">Quests</span>
+            <span className="hud-quest-badge">{activeQuestCount}</span>
+          </button>
+        </div>
+        <div className="sim-hud-divider" />
+        {/* Pedestrians Visual Toggle Button */}
+        <div className="sim-hud-group">
+          <button
+            type="button"
+            className={`hud-pedestrians-btn ${showPedestrians ? 'active' : ''}`}
+            id="hud-pedestrians-toggle-btn"
+            onClick={onTogglePedestrians}
+            title={
+              showPedestrians
+                ? 'Townspeople pedestrians: ON (Click to hide)'
+                : 'Townspeople pedestrians: OFF (Click to show)'
+            }
+            aria-label="Toggle walking pedestrians"
+          >
+            <span className="hud-ped-icon">🚶</span>
+            <span className="hud-ped-text">Walkers: {showPedestrians ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
+        <div className="sim-hud-divider" />
+        {/* Help & How-To-Play Button */}
+        <div className="sim-hud-group">
+          <button
+            type="button"
+            className="hud-help-btn"
+            onClick={() => setIsHelpOpen(true)}
+            title="Help & How to Play"
+          >
+            ?
+          </button>
+        </div>
+        <div className="sim-hud-divider" />
+        {/* Debug Panel Trigger Button */}
+        <div className="sim-hud-group">
+          <button
+            type="button"
+            className="hud-debug-btn"
+            onClick={onOpenDebug}
+            title="Open Debug & Era Control Panel (Key ~)"
+          >
+            🛠️ Debug
+          </button>
+        </div>
+        <div className="sim-hud-divider desktop-only-divider" />
+        {/* Desktop Save Town & Gallery / My Towns Button (Hidden on narrow mobile viewports) */}
+        <div
+          className="sim-hud-group hud-save-group desktop-only-save-group"
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            gap: '0.35rem',
+            alignItems: 'center',
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {onSaveTown && (
+            <button
+              type="button"
+              className="my-towns-trigger-btn hud-save-btn"
+              id="hud-save-btn-desktop"
+              onClick={onSaveTown}
+              title="Save current town now"
+              style={{ background: '#22543d', borderColor: '#2f855a', flexShrink: 0 }}
+            >
+              💾 Save
+            </button>
+          )}
+          <button
+            type="button"
+            className="my-towns-trigger-btn hud-my-towns-btn"
+            id="hud-my-towns-btn-desktop"
+            onClick={onOpenMyTowns}
+            title="Manage your saved towns"
+            style={{ flexShrink: 0 }}
+          >
+            My Towns →
+          </button>
+        </div>
+      </div>
+      {/* Mobile Fixed Pinned Action Bar: Lives OUTSIDE the horizontally scrolling actions toolbar */}
+      <div className="hud-mobile-pinned-bar" role="toolbar" aria-label="Town save and management">
+        <div className="hud-mobile-pinned-info">
+          <span className="pinned-info-icon">🏰</span>
+          <span className="pinned-info-text">Town Storage</span>
+        </div>
+        <div className="hud-mobile-pinned-actions">
+          {onSaveTown && (
+            <button
+              type="button"
+              className="my-towns-trigger-btn mobile-pinned-save-btn"
+              id="hud-save-btn"
+              onClick={onSaveTown}
+              title="Save current town now"
+            >
+              💾 Save
+            </button>
+          )}
+          <button
+            type="button"
+            className="my-towns-trigger-btn mobile-pinned-towns-btn"
+            id="hud-my-towns-btn"
+            onClick={onOpenMyTowns}
+            title="Manage your saved towns"
+          >
+            My Towns →
+          </button>
+        </div>
+      </div>
+
 
       {/* Floating Hover Tooltip */}
       {hoverInfo && (
@@ -469,7 +630,6 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
                   <span className="tooltip-title">{hoverInfo.tileLabel || hoverInfo.tileId}</span>
                   <span className="tooltip-tag">{cfg.categoryLabel}</span>
                 </div>
-
                 <div className="tooltip-meta-grid">
                   <div>
                     <span className="tt-label">Cost:</span>
@@ -506,7 +666,6 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
                     </div>
                   )}
                 </div>
-
                 {hoverInfo.isMapCell && (
                   <div className="tooltip-status-box">
                     <div className="tt-status-row">
@@ -525,13 +684,13 @@ export const SimulationHUD: React.FC<SimulationHUDProps> = ({
                   </div>
                 )}
 
+
                 {hoverInfo.tileDoc && <div className="tooltip-doc">{hoverInfo.tileDoc}</div>}
               </>
             );
           })()}
         </div>
       )}
-
       {/* Comprehensive Help & How-to-Play Modal */}
       <HelpModal
         isOpen={isHelpOpen}
